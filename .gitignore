@@ -1,0 +1,20 @@
+# Build outputs
+bin/
+obj/
+*.user
+*.suo
+.vs/
+.vscode/
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Local agent & reverse-engineering scratch files
+.agents/
+tools/Il2CppDumper/
+tools/InspectAsm/
+tools/MetaDump/
+tools/leveldump/
+tools/*.py
+tools/.disasm_*.txt

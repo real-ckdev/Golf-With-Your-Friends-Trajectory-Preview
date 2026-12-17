@@ -207,6 +207,32 @@ internal static class SimMath
         r.w = a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z;
         return r;
     }
+
+    public static Quaternion Nlerp(in Quaternion a, in Quaternion b, float t)
+    {
+        float dot = a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
+        float sign = dot < 0f ? -1f : 1f;
+        float invT = 1f - t;
+        float rx = a.x * invT + b.x * (t * sign);
+        float ry = a.y * invT + b.y * (t * sign);
+        float rz = a.z * invT + b.z * (t * sign);
+        float rw = a.w * invT + b.w * (t * sign);
+        float lenSq = rx * rx + ry * ry + rz * rz + rw * rw;
+        if (lenSq > 0.0000001f)
+        {
+            float invLen = 1f / MathF.Sqrt(lenSq);
+            rx *= invLen;
+            ry *= invLen;
+            rz *= invLen;
+            rw *= invLen;
+        }
+        Quaternion r = default;
+        r.x = rx;
+        r.y = ry;
+        r.z = rz;
+        r.w = rw;
+        return r;
+    }
 }
 
 internal enum EffectKind
@@ -215,6 +241,9 @@ internal enum EffectKind
     InstantBooster,
     ConveyorBelt,
     LegacyConveyorBelt,
+    GravityChangeZone,
+    TargetVelocityVolume,
+    GravityWell,
 }
 
 /// <summary>
@@ -313,6 +342,9 @@ internal sealed class EffectZone
     public float Speed;
     public bool ModifyAngular;
     public bool Inside;
+    public float WellOuterRadius;
+    public float WellInnerRadius;
+    public float[] WellCurve;
 }
 
 internal enum MotionKind
@@ -322,6 +354,7 @@ internal enum MotionKind
     VariableSpeedRotation,
     BasicRotate,
     ObjectRotation,
+    Animated,
 }
 
 /// <summary>
@@ -338,6 +371,24 @@ internal sealed class MotionObject
     // Live components, used to sync phase before every simulation.
     public StaticRotator Rotator;
     public PingPongMotion PingPong;
+    public Animator LiveAnimator;
+    public Animation LiveAnimation;
+    public AnimationClip LiveClip;
+
+    // Pre-sampled animation clip pose table (MotionKind.Animated).
+    public const int WrapClamp = 0;
+    public const int WrapLoop = 1;
+    public const int WrapPingPong = 2;
+    public Vector3[] AnimPositions;
+    public Quaternion[] AnimRotations;
+    public float AnimLength;
+    public float AnimSampleDt;
+    public float AnimTime;
+    public float AnimSpeed;
+    public int AnimWrapMode;
+    public bool AnimActive;
+    public Vector3 EnvelopeCenter;
+    public float EnvelopeRadius;
 
     public Vector3 AngularDegPerSec;
     public Vector3 BasicEulerPerStep;
@@ -380,6 +431,10 @@ internal sealed class MotionObject
     private float _snapPpLocationAxis;
     private float _snapPpTimer;
     private bool _snapPpUpDown;
+    private float _snapAnimTime;
+    private float _snapAnimSpeed;
+    private int _snapAnimWrapMode;
+    private bool _snapAnimActive;
 
     /// <summary>Reads the live object once, without touching the preview physics body.</summary>
     public void CaptureFromSource()
@@ -423,6 +478,11 @@ internal sealed class MotionObject
             }
         }
 
+        if (Kind == MotionKind.Animated)
+        {
+            CaptureAnimatedState(ref pos, ref rot);
+        }
+
         SimPosition = pos;
         SimRotation = rot;
         _snapPosition = SimPosition;
@@ -431,6 +491,47 @@ internal sealed class MotionObject
         _snapPpLocationAxis = PpLocationAxis;
         _snapPpTimer = PpTimer;
         _snapPpUpDown = PpUpDown;
+        _snapAnimTime = AnimTime;
+        _snapAnimSpeed = AnimSpeed;
+        _snapAnimWrapMode = AnimWrapMode;
+        _snapAnimActive = AnimActive;
+    }
+
+    private void CaptureAnimatedState(ref Vector3 pos, ref Quaternion rot)
+    {
+        AnimActive = false;
+        AnimSpeed = 0f;
+        if (AnimPositions == null || AnimPositions.Length < 2 || AnimLength <= 0.001f)
+            return;
+
+        if (IsAlive(LiveAnimator) && LiveAnimator.enabled && LiveAnimator.isInitialized && LiveAnimator.layerCount > 0)
+        {
+            AnimationClip current = PhysicsSceneSimulator.ResolveAnimatorClip(LiveAnimator, out int wrap);
+            if (!IsAlive(current) || !IsAlive(LiveClip) || current.Pointer != LiveClip.Pointer)
+                return;
+
+            AnimatorStateInfo state = LiveAnimator.GetCurrentAnimatorStateInfo(0);
+            AnimWrapMode = wrap;
+            AnimSpeed = LiveAnimator.speed * state.speed * state.speedMultiplier;
+            AnimTime = WrapTime(state.normalizedTime * AnimLength, AnimLength, AnimWrapMode);
+            AnimActive = MathF.Abs(AnimSpeed) > 0.0001f;
+            SampleAnimatedPose(AnimTime, out pos, out rot);
+            return;
+        }
+
+        if (IsAlive(LiveAnimation) && LiveAnimation.enabled && LiveAnimation.isPlaying && IsAlive(LiveClip))
+        {
+            AnimationState state = LiveAnimation[LiveClip.name];
+            if (!IsAlive(state) || !state.enabled)
+                return;
+
+            AnimWrapMode = PhysicsSceneSimulator.MapWrapMode(
+                state.wrapMode == WrapMode.Default ? LiveClip.wrapMode : state.wrapMode);
+            AnimSpeed = state.speed;
+            AnimTime = WrapTime(state.time, AnimLength, AnimWrapMode);
+            AnimActive = MathF.Abs(AnimSpeed) > 0.0001f;
+            SampleAnimatedPose(AnimTime, out pos, out rot);
+        }
     }
 
     /// <summary>Puts the simulated state and physics body back at the captured pose.</summary>
@@ -444,6 +545,13 @@ internal sealed class MotionObject
             PpLocationAxis = _snapPpLocationAxis;
             PpTimer = _snapPpTimer;
             PpUpDown = _snapPpUpDown;
+        }
+        else if (Kind == MotionKind.Animated)
+        {
+            AnimTime = _snapAnimTime;
+            AnimSpeed = _snapAnimSpeed;
+            AnimWrapMode = _snapAnimWrapMode;
+            AnimActive = _snapAnimActive;
         }
 
         if (IsAlive(Body))
@@ -504,6 +612,10 @@ internal sealed class MotionObject
             case MotionKind.PingPongMotion:
                 StepPingPongLegacy();
                 break;
+
+            case MotionKind.Animated:
+                StepAnimatedLegacy(step);
+                break;
         }
     }
 
@@ -532,9 +644,109 @@ internal sealed class MotionObject
                 // so these always follow the original per-step update.
                 StepPingPongLegacy();
                 return IsAlive(Body);
+
+            case MotionKind.Animated:
+                return StepAnimatedFast(step, ballPosition, ballRadius, ballMargin);
         }
 
         return false;
+    }
+
+    private void StepAnimatedLegacy(float step)
+    {
+        if (!AnimActive || !IsAlive(Body))
+            return;
+
+        AnimTime = WrapTime(AnimTime + step * AnimSpeed, AnimLength, AnimWrapMode);
+        SampleAnimatedPose(AnimTime, out SimPosition, out SimRotation);
+        Body.MovePosition(SimPosition);
+        Body.MoveRotation(SimRotation);
+    }
+
+    private bool StepAnimatedFast(float step, Vector3 ballPosition, float ballRadius, float ballMargin)
+    {
+        if (!AnimActive || !IsAlive(Body))
+            return false;
+
+        AnimTime = WrapTime(AnimTime + step * AnimSpeed, AnimLength, AnimWrapMode);
+
+        float dx = ballPosition.x - EnvelopeCenter.x;
+        float dy = ballPosition.y - EnvelopeCenter.y;
+        float dz = ballPosition.z - EnvelopeCenter.z;
+        float reach = EnvelopeRadius + ballRadius + ballMargin;
+        if (dx * dx + dy * dy + dz * dz > reach * reach)
+        {
+            BodyLive = false;
+            return false;
+        }
+
+        SampleAnimatedPose(AnimTime, out SimPosition, out SimRotation);
+        if (BodyLive)
+        {
+            Body.MovePosition(SimPosition);
+            Body.MoveRotation(SimRotation);
+            return true;
+        }
+
+        Body.position = SimPosition;
+        Body.rotation = SimRotation;
+        BodyLive = true;
+        return true;
+    }
+
+    private static float WrapTime(float t, float length, int wrapMode)
+    {
+        if (length <= 0.0001f)
+            return 0f;
+
+        if (wrapMode == WrapLoop)
+        {
+            float m = t % length;
+            return m < 0f ? m + length : m;
+        }
+
+        if (wrapMode == WrapPingPong)
+        {
+            float period = length * 2f;
+            float m = t % period;
+            if (m < 0f) m += period;
+            return m > length ? period - m : m;
+        }
+
+        if (t < 0f) return 0f;
+        return t > length ? length : t;
+    }
+
+    private void SampleAnimatedPose(float t, out Vector3 position, out Quaternion rotation)
+    {
+        int last = AnimPositions.Length - 1;
+        float f = t / AnimSampleDt;
+        int idx = (int)f;
+        if (idx <= 0)
+        {
+            if (f <= 0f)
+            {
+                position = AnimPositions[0];
+                rotation = AnimRotations[0];
+                return;
+            }
+            idx = 0;
+        }
+        if (idx >= last)
+        {
+            position = AnimPositions[last];
+            rotation = AnimRotations[last];
+            return;
+        }
+
+        float frac = f - idx;
+        Vector3 p0 = AnimPositions[idx];
+        Vector3 p1 = AnimPositions[idx + 1];
+        position = new Vector3(
+            p0.x + (p1.x - p0.x) * frac,
+            p0.y + (p1.y - p0.y) * frac,
+            p0.z + (p1.z - p0.z) * frac);
+        rotation = SimMath.Nlerp(in AnimRotations[idx], in AnimRotations[idx + 1], frac);
     }
 
     private bool NearBall(Vector3 ballPosition, float ballRadius, float ballMargin)
@@ -780,13 +992,16 @@ internal sealed partial class PhysicsSceneSimulator : IDisposable
         _rigidCount = 0;
         _holeCount = 0;
         _holeZones.Clear();
+        ClearPortals();
         _effectZones.Clear();
         _effectComponents.Clear();
         _boosterCount = 0;
         _instantCount = 0;
         _conveyorCount = 0;
+        ClearExtraZones();
         _motionObjects.Clear();
         _motionByComponent.Clear();
+        _pendingAnimated.Clear();
         _solidCopies.Clear();
         _meshCopies.Clear();
         _terrainCopies.Clear();
@@ -795,6 +1010,7 @@ internal sealed partial class PhysicsSceneSimulator : IDisposable
         _motionVarSpeedCount = 0;
         _motionBasicCount = 0;
         _motionObjectCount = 0;
+        _motionAnimatedCount = 0;
 
         _ballTransforms.Clear();
         var balls = UnityEngine.Object.FindObjectsOfType<BallMovement>();
@@ -809,6 +1025,8 @@ internal sealed partial class PhysicsSceneSimulator : IDisposable
                 try { _ballTransforms.Add(ball.transform); } catch { }
             }
         }
+
+        IndexTeleporterExits();
 
         // Collect active colliders from all loaded scenes, filter by world AABB distance
         // to the ball so distant holes don't bloat PhysX broadphase, and sort closest first
@@ -873,6 +1091,7 @@ internal sealed partial class PhysicsSceneSimulator : IDisposable
             _candidates.Clear();
         }
 
+        BakeAnimatedMotions();
         UpdateProfile(profile);
 
         string matInfo = "none";
@@ -884,8 +1103,8 @@ internal sealed partial class PhysicsSceneSimulator : IDisposable
             $"Trajectory: scene '{gameScene.name}' found={_foundCount} copied={_colliderCount} " +
             $"triggers={_triggerCount} inactive={_inactiveCount} culled={_culledCount} balls={_ballCount} unsupported={_unsupportedCount} " +
             $"boxes={_boxCount} spheres={_sphereCount} capsules={_capsuleCount} meshes={_meshCount} convexMeshes={_convexMeshCount} terrains={_terrainCount} rigid={_rigidCount} " +
-            $"holes={_holeCount} effects={_effectZones.Count} boosters={_boosterCount} instant={_instantCount} conveyors={_conveyorCount} " +
-            $"motion={_motionObjects.Count} rotators={_motionStaticCount} pingpong={_motionPingPongCount} varSpeed={_motionVarSpeedCount} basic={_motionBasicCount} objectRot={_motionObjectCount} " +
+            $"holes={_holeCount} portals={_portalCount} effects={_effectZones.Count} boosters={_boosterCount} instant={_instantCount} conveyors={_conveyorCount} gravityZones={_gravityZoneCount} targetVel={_targetVelCount} wells={_gravityWellCount} " +
+            $"motion={_motionObjects.Count} rotators={_motionStaticCount} pingpong={_motionPingPongCount} varSpeed={_motionVarSpeedCount} basic={_motionBasicCount} objectRot={_motionObjectCount} animated={_motionAnimatedCount} " +
             $"gravity={Physics.gravity} radius={profile.Radius:F3} layer={profile.Layer} " +
             $"rb={profile.HasRigidbody} drag={profile.Drag:F3} angularDrag={profile.AngularDrag:F3} " +
             $"constraints={profile.Constraints} maxAngular={profile.MaxAngularVelocity:F1} " +
@@ -967,6 +1186,8 @@ internal sealed partial class PhysicsSceneSimulator : IDisposable
 
         for (int z = 0; z < _effectZones.Count; z++)
             _effectZones[z].Inside = false;
+        ResetPortalZones();
+        int teleports = 0;
 
         int stillFrames = 0;
         int lastEventStep = -EventCooldownSteps;
@@ -996,10 +1217,14 @@ internal sealed partial class PhysicsSceneSimulator : IDisposable
                 velocityChanged = true;
             }
 
-            // Continuous effects (boosters and conveyors) push the ball every
-            // physics step while it overlaps their collider.
+            // Continuous effects (boosters, conveyors, gravity zones, target velocity volumes, black holes)
+            // affect the ball every physics step while it overlaps their collider.
+            bool capturedByWell = false;
             if (_effectZones.Count > 0)
             {
+                int gravZoneHits = 0;
+                float gravDefScaleSum = 0f;
+                float gravArtX = 0f, gravArtY = 0f, gravArtZ = 0f;
                 for (int z = 0; z < _effectZones.Count; z++)
                 {
                     var zone = _effectZones[z];
@@ -1008,10 +1233,34 @@ internal sealed partial class PhysicsSceneSimulator : IDisposable
                     if (!zone.Shape.Overlaps(currentPosition, _ballRadius))
                         continue;
 
-                    currentVelocity = ApplyContinuousEffect(zone, currentVelocity, step);
+                    if (zone.Kind == EffectKind.GravityChangeZone)
+                    {
+                        gravZoneHits++;
+                        gravDefScaleSum += zone.Speed;
+                        gravArtX += zone.Force.x;
+                        gravArtY += zone.Force.y;
+                        gravArtZ += zone.Force.z;
+                        continue;
+                    }
+
+                    currentVelocity = ApplyContinuousEffect(zone, currentPosition, currentVelocity, step, out bool wellCaptured);
+                    if (wellCaptured)
+                        capturedByWell = true;
+                    velocityChanged = true;
+                }
+
+                if (gravZoneHits > 0)
+                {
+                    float cancel = gravDefScaleSum / gravZoneHits - 1f;
+                    currentVelocity.x += (gravity.x * cancel + gravArtX) * step;
+                    currentVelocity.y += (gravity.y * cancel + gravArtY) * step;
+                    currentVelocity.z += (gravity.z * cancel + gravArtZ) * step;
                     velocityChanged = true;
                 }
             }
+
+            if (capturedByWell)
+                break;
 
             if (velocityChanged)
                 _ballBody.velocity = currentVelocity;
@@ -1087,6 +1336,16 @@ internal sealed partial class PhysicsSceneSimulator : IDisposable
 
                 if (instantChanged)
                     velocityAfter = currentVelocity;
+            }
+
+            if (_portalZones.Count > 0)
+            {
+                Vector3 lastRecorded = _points[_points.Count - 1];
+                if (TryApplyPortalZones(ref position, ref currentVelocity, ref lastRecorded, ref teleports))
+                {
+                    currentPosition = position;
+                    velocityAfter = currentVelocity;
+                }
             }
 
             float speed = velocityAfter.magnitude;
@@ -1216,6 +1475,7 @@ internal sealed partial class PhysicsSceneSimulator : IDisposable
             var transform = source.transform;
 
             TryAddEffectZone(source, transform);
+            TryAddPortalZone(source, transform);
 
             // BallMovement completes the hole when it enters any trigger or touches any
             // solid collider whose GameObject has the "Hole" tag.
@@ -1367,6 +1627,10 @@ internal sealed partial class PhysicsSceneSimulator : IDisposable
                     {
                         // A missing moving root must not drop the collider copy.
                     }
+                }
+                else
+                {
+                    RegisterAnimatedCandidate(transform, source, go);
                 }
             }
 
@@ -1553,8 +1817,9 @@ internal sealed partial class PhysicsSceneSimulator : IDisposable
         return create();
     }
 
-    private Vector3 ApplyContinuousEffect(EffectZone zone, Vector3 velocity, float step)
+    private Vector3 ApplyContinuousEffect(EffectZone zone, Vector3 position, Vector3 velocity, float step, out bool capturedByWell)
     {
+        capturedByWell = false;
         float invMass = 1f / _ballMass;
         if (zone.Kind == EffectKind.Booster)
         {
@@ -1564,6 +1829,20 @@ internal sealed partial class PhysicsSceneSimulator : IDisposable
             velocity.z += zone.Force.z * k;
             return velocity;
         }
+
+        if (zone.Kind == EffectKind.GravityChangeZone)
+        {
+            velocity.x += zone.Force.x * step;
+            velocity.y += zone.Force.y * step;
+            velocity.z += zone.Force.z * step;
+            return velocity;
+        }
+
+        if (zone.Kind == EffectKind.TargetVelocityVolume)
+            return zone.Force;
+
+        if (zone.Kind == EffectKind.GravityWell)
+            return ApplyGravityWell(zone, position, velocity, step, invMass, out capturedByWell);
 
         float fx, fy, fz;
         if (zone.RotateForce)
@@ -1639,6 +1918,9 @@ internal sealed partial class PhysicsSceneSimulator : IDisposable
                     AddLegacyConveyorBeltZone(legacy, source, colliderTransform);
                     return;
                 }
+
+                if (TryAddExtraEffectZone(go, owner, source, colliderTransform))
+                    return;
 
                 owner = owner.parent;
             }

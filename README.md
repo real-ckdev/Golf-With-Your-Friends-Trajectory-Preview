@@ -30,14 +30,17 @@ No .NET installation is required—BepInEx 6 bundles its own runtime.
 3. **Simulation.** At load it copies the level's colliders into a local physics scene
    (`LocalPhysicsMode.Physics3D`) and steps that scene with `PhysicsScene.Simulate` at
    `Time.fixedDeltaTime`. This is Unity's documented way to predict a trajectory. The
-   game's own physics keeps running untouched. Velocity triggers are copied too:
-   `Booster`, `InstantBooster`, `ConveyorBelt` and `ConveyorBelt_LevelEditor` push or
-   redirect the preview ball with the same forces the game uses, including gradient
-   conveyors, local/global directions and object rotation. Moving and rotating solid
-   objects are copied under kinematic preview roots and follow the game's motion:
+   game's own physics keeps running untouched. Level triggers and special zones are
+   copied too: `Booster`, `InstantBooster`, `ConveyorBelt`, `ConveyorBelt_LevelEditor`,
+   `GravityChangeZone` (zero-G, low/high-G, sideways and custom gravity with seam
+   blending), `TargetVelocityVolume`, `GravityWell` (black hole outer gravitational
+   pull and core capture stop), and `Teleporter` / `TeleporterExit` / `TeleportPlayer`
+   portals (with exit velocity rotation or reset). Moving and rotating solid objects
+   are copied under kinematic preview roots and follow the game's motion:
    `StaticRotator` (transform and Rigidbody modes), `PingPongMotion`,
-   `VariableSpeedRotation`, `BasicRotate` and `ObjectRotation`. Each simulation starts
-   from the object's live pose and phase, then predicts its motion forward.
+   `VariableSpeedRotation`, `BasicRotate`, `ObjectRotation`, and active `Animator` /
+   legacy `Animation` clips (pre-sampled into pose tables). Each simulation starts from
+   the object's live pose and phase, then predicts its motion forward.
 4. **Render.** One `LineRenderer` draws the accepted points. The line is green when the predicted path enters a hole detector trigger, and blue when it does not.
 
 The simulation stops when the ball rests, falls 80 m below the start, or hits the
@@ -136,9 +139,10 @@ until the error drops. Calibration removes the launch error, not a drag mismatch
 - **Other triggers are not copied.** Water, teleporters, out-of-bounds zones, gravity
   change zones and target-velocity volumes do not affect the line. Boosters and
   conveyors are handled; the ball can still be shown rolling through water.
-- **Animator-driven objects are static in the preview.** Moving lifts, gates, presses
-  and hammers that use a Unity Animator keep their pose from scene load. Scripted
-  movers and rotators above are handled.
+- **Animator state transitions mid-shot are not predicted.** Active `Animator` and
+  legacy `Animation` clips (lifts, gates, presses, hammers) are pre-sampled into pose
+  tables and stepped forward from their live phase, but an Animator that switches to a
+  different clip mid-shot keeps following the clip active when aiming started.
 - **Motion starts from the game's current pose.** A prediction is a snapshot from the
   moment it was simulated; a fast mover can advance during the refresh delay before
   the shot starts.

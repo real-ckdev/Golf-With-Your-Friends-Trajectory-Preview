@@ -42,6 +42,7 @@ internal sealed partial class PhysicsSceneSimulator
     private int _jobStillFrames;
     private int _jobLastEventStep;
     private int _jobMoverWrites;
+    private int _jobTeleports;
     private bool _jobManualGravity;
     private bool _jobStopped;
     private bool _jobInHole;
@@ -232,6 +233,8 @@ internal sealed partial class PhysicsSceneSimulator
 
         for (int z = 0; z < _effectZones.Count; z++)
             _effectZones[z].Inside = false;
+        ResetPortalZones();
+        _jobTeleports = 0;
 
         Vector3 gravity = Physics.gravity;
         _jobManualGravity = gravity.sqrMagnitude < 0.01f;
@@ -292,8 +295,10 @@ internal sealed partial class PhysicsSceneSimulator
         bool collectTrace = _jobCollectTrace;
         bool finished = false;
         int effectCount = _effectZones.Count;
+        int portalCount = _portalZones.Count;
         int motionCount = _motionObjects.Count;
         int holeCount = _holeZones.Count;
+        int teleports = _jobTeleports;
         float gx = gravity.x * step;
         float gy = gravity.y * step;
         float gz = gravity.z * step;
@@ -348,10 +353,14 @@ internal sealed partial class PhysicsSceneSimulator
                     velocityChanged = true;
                 }
 
-                // Continuous effects (boosters and conveyors) push the ball every
-                // physics step while it overlaps their collider.
+                // Continuous effects (boosters, conveyors, gravity zones, target velocity volumes, black holes)
+                // affect the ball every physics step while it overlaps their collider.
+                bool capturedByWell = false;
                 if (effectCount > 0)
                 {
+                    int gravZoneHits = 0;
+                    float gravDefScaleSum = 0f;
+                    float gravArtX = 0f, gravArtY = 0f, gravArtZ = 0f;
                     for (int z = 0; z < effectCount; z++)
                     {
                         var zone = _effectZones[z];
@@ -360,9 +369,36 @@ internal sealed partial class PhysicsSceneSimulator
                         if (!zone.Shape.Overlaps(currentPosition, _ballRadius))
                             continue;
 
-                        currentVelocity = ApplyContinuousEffect(zone, currentVelocity, step);
+                        if (zone.Kind == EffectKind.GravityChangeZone)
+                        {
+                            gravZoneHits++;
+                            gravDefScaleSum += zone.Speed;
+                            gravArtX += zone.Force.x;
+                            gravArtY += zone.Force.y;
+                            gravArtZ += zone.Force.z;
+                            continue;
+                        }
+
+                        currentVelocity = ApplyContinuousEffect(zone, currentPosition, currentVelocity, step, out bool wellCaptured);
+                        if (wellCaptured)
+                            capturedByWell = true;
                         velocityChanged = true;
                     }
+
+                    if (gravZoneHits > 0)
+                    {
+                        float cancel = gravDefScaleSum / gravZoneHits - 1f;
+                        currentVelocity.x += (gravity.x * cancel + gravArtX) * step;
+                        currentVelocity.y += (gravity.y * cancel + gravArtY) * step;
+                        currentVelocity.z += (gravity.z * cancel + gravArtZ) * step;
+                        velocityChanged = true;
+                    }
+                }
+
+                if (capturedByWell)
+                {
+                    finished = true;
+                    break;
                 }
 
                 if (velocityChanged)
@@ -465,6 +501,15 @@ internal sealed partial class PhysicsSceneSimulator
 
                     if (instantChanged)
                         velocityAfter = currentVelocity;
+                }
+
+                if (portalCount > 0 && TryApplyPortalZones(ref position, ref currentVelocity, ref lastPoint, ref teleports))
+                {
+                    currentPosition = position;
+                    velocityAfter = currentVelocity;
+                    speedSq = currentVelocity.x * currentVelocity.x +
+                              currentVelocity.y * currentVelocity.y +
+                              currentVelocity.z * currentVelocity.z;
                 }
 
                 // Trace and impact collection only feed logs.
@@ -573,6 +618,7 @@ internal sealed partial class PhysicsSceneSimulator
         _jobStillFrames = stillFrames;
         _jobLastEventStep = lastEventStep;
         _jobMoverWrites = moverWrites;
+        _jobTeleports = teleports;
         _jobStopped = stopped;
         _jobInHole = inHole;
 
