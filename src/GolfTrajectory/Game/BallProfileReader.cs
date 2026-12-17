@@ -87,11 +87,15 @@ internal static class BallProfileReader
 
         float initialDrag = drag;
         float angularDragSlow = angularDrag;
+        float sandDrag = 8f;
+        float glueDrag = 8f;
 
         try
         {
             initialDrag = ball.initialDrag;
             angularDragSlow = ball.anglularDragToSlow;
+            sandDrag = ball.m_sandDrag;
+            glueDrag = ball.m_glueDrag;
         }
         catch
         {
@@ -103,7 +107,7 @@ internal static class BallProfileReader
             useGravity, isKinematic, constraints, collisionDetection, interpolation,
             maxAngularVelocity, maxDepenetrationVelocity, sleepThreshold,
             centerOfMass, inertiaTensor, inertiaTensorRotation, detectCollisions,
-            initialDrag, angularDragSlow);
+            initialDrag, angularDragSlow, sandDrag, glueDrag);
     }
 
     private static float MaxScale(Vector3 scale)

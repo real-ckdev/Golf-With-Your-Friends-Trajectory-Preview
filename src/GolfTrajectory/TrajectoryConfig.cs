@@ -32,6 +32,7 @@ internal static class TrajectoryConfig
     public static ConfigEntry<int> MaxColliders;
     public static ConfigEntry<float> ColliderRadius;
 
+    public static ConfigEntry<bool> UseExactLaunch;
     public static ConfigEntry<float> PowerMin;
     public static ConfigEntry<float> PowerMax;
     public static ConfigEntry<float> SpeedAtPowerMin;
@@ -47,8 +48,12 @@ internal static class TrajectoryConfig
     public static ConfigEntry<float> FallbackFriction;
 
     public static ConfigEntry<string> HoleColor;
+    public static ConfigEntry<string> RiskyHoleColor;
     public static ConfigEntry<string> NoHoleColor;
     public static ConfigEntry<float> LineWidth;
+    public static ConfigEntry<bool> StabilityCheck;
+    public static ConfigEntry<float> StabilityPowerPercent;
+    public static ConfigEntry<float> StabilityAimDegrees;
 
     public static KeyCode ToggleKeyCode = KeyCode.F7;
     public static KeyCode HoldKeyCode = KeyCode.None;
@@ -93,6 +98,8 @@ internal static class TrajectoryConfig
         ColliderRadius = config.Bind(Prediction, "ColliderRadius", 180f,
             "Only copy level colliders within this many meters of the ball (sorted closest first). 0 disables distance culling.");
 
+        UseExactLaunch = config.Bind(Launch, "UseExactLaunch", true,
+            "Compute launch velocity directly from the game's HitForce physics formula (AddForce + m_PowerCurve + mass) instead of the learned ShotModel fit.");
         PowerMin = config.Bind(Launch, "PowerMin", 0f,
             "HitForce value at minimum power. This game reports 0 to about 10000.");
         PowerMax = config.Bind(Launch, "PowerMax", 10000f,
@@ -121,10 +128,18 @@ internal static class TrajectoryConfig
 
         HoleColor = config.Bind(Visuals, "HoleColor", "#33FF77",
             "Line color in HTML hex when the predicted path goes into the hole.");
+        RiskyHoleColor = config.Bind(Visuals, "RiskyHoleColor", "#FFCC33",
+            "Line color in HTML hex when the predicted path goes into the hole, but a tiny power or aim wiggle misses (knife-edge shot).");
         NoHoleColor = config.Bind(Visuals, "NoHoleColor", "#3399FF",
             "Line color in HTML hex when the predicted path misses the hole.");
         LineWidth = config.Bind(Visuals, "Width", 0.12f,
             "Line width in meters.");
+        StabilityCheck = config.Bind(Visuals, "StabilityCheck", true,
+            "When a shot predicts In Hole, run small background power/aim perturbation checks to warn on knife-edge rim shots.");
+        StabilityPowerPercent = config.Bind(Visuals, "StabilityPowerPercent", 0.5f,
+            "Power perturbation percentage (+/-%) used for the knife-edge stability check.");
+        StabilityAimDegrees = config.Bind(Visuals, "StabilityAimDegrees", 0.15f,
+            "Aim yaw perturbation in degrees (+/-deg) used for the knife-edge stability check.");
 
         HoldKey.SettingChanged += (_, __) => ParseKeys();
         ToggleKey.SettingChanged += (_, __) => ParseKeys();

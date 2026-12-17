@@ -101,6 +101,7 @@ namespace UnityEngine
         public Transform GetChild(int index) => default!;
         public void SetParent(Transform parent, bool worldPositionStays) { }
         public void SetPositionAndRotation(Vector3 position, Quaternion rotation) { }
+        public Vector3 TransformVector(Vector3 vector) => default;
     }
 
     public struct Vector3
@@ -114,6 +115,7 @@ namespace UnityEngine
         public float sqrMagnitude => 0f;
         public Vector3 normalized => this;
         public static Vector3 operator +(Vector3 a, Vector3 b) => default;
+        public static Vector3 operator -(Vector3 a) => default;
         public static Vector3 operator -(Vector3 a, Vector3 b) => default;
         public static Vector3 operator *(Vector3 a, float b) => default;
         public static float Distance(Vector3 a, Vector3 b) => 0f;
@@ -185,6 +187,7 @@ namespace UnityEngine
         public bool isTrigger { get; set; }
         public PhysicMaterial sharedMaterial { get; set; }
         public Bounds bounds => default;
+        public Vector3 ClosestPoint(Vector3 position) => default;
         public Rigidbody attachedRigidbody => default!;
     }
 
@@ -504,7 +507,16 @@ public class BallMovement : UnityEngine.MonoBehaviour
     public bool capUntilOverVel => false;
     public bool m_inSand => false;
     public float m_sandDrag => 0f;
+    public float m_glueDrag => 0f;
     public float m_environmentalDragToApply => 0f;
+    public UnityEngine.AnimationCurve m_PowerCurve => default!;
+    public FloatData minForce => default!;
+    public FloatData m_maxForce => default!;
+}
+
+public class FloatData : UnityEngine.Object
+{
+    public float Value => 0f;
 }
 
 public class BallSpinning : UnityEngine.MonoBehaviour
@@ -673,6 +685,7 @@ public class GravityWell : UnityEngine.MonoBehaviour
 {
     public GravityWell(IntPtr ptr) : base(ptr) { }
     public float pullForce { get; set; }
+    public float m_maxTimeToReachCore { get; set; }
     public UnityEngine.AnimationCurve gravityWellStreangth { get; set; }
     public UnityEngine.SphereCollider m_outerCollider { get; set; }
     public UnityEngine.SphereCollider m_innerCollider { get; set; }

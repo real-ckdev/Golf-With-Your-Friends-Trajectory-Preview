@@ -186,8 +186,23 @@ internal sealed partial class PhysicsSceneSimulator
 
     private bool TryMakePortalShape(Collider source, Transform transform, out ZoneShape shape)
     {
+        return TryMakePortalShape(source, transform, out shape, out _);
+    }
+
+    private bool TryMakePortalShape(Collider source, Transform transform, out ZoneShape shape, out Collider exactCollider)
+    {
+        exactCollider = null;
         if (TryMakeZoneShape(source, transform, out shape))
+        {
+            try
+            {
+                var mc = source.TryCast<MeshCollider>();
+                if (Alive(mc) && mc.convex)
+                    exactCollider = source;
+            }
+            catch { }
             return true;
+        }
 
         try
         {
@@ -195,6 +210,9 @@ internal sealed partial class PhysicsSceneSimulator
             if (b.extents.sqrMagnitude > 0.00001f)
             {
                 shape = ZoneShape.Box(b.center, Quaternion.identity, b.extents);
+                var mc = source.TryCast<MeshCollider>();
+                if (Alive(mc) && mc.convex)
+                    exactCollider = source;
                 return true;
             }
         }

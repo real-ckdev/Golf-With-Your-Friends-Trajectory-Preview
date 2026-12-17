@@ -120,6 +120,47 @@ internal static class ShotModel
         return direction * horizontal + Vector3.up * upward;
     }
 
+    /// <summary>
+    /// Computes the exact launch velocity produced by BallMovement.CheckForBallHit:
+    /// AddForce(dir * (HitForce * m_PowerCurve.Evaluate(t) + 1f), ForceMode.Force)
+    /// integrates as dv = force * Time.fixedDeltaTime / mass on the first PhysX step.
+    /// </summary>
+    public static Vector3 PredictExactVelocity(BallMovement ball, in BallProfile profile, float power, Vector3 flatAim)
+    {
+        if (!TrajectoryConfig.UseExactLaunch.Value || ReferenceEquals(ball, null) || ball.Pointer == IntPtr.Zero)
+            return PredictVelocity(power, flatAim);
+
+        try
+        {
+            float force = power;
+            var curve = ball.m_PowerCurve;
+            if (!ReferenceEquals(curve, null) && curve.Pointer != IntPtr.Zero)
+            {
+                var minData = ball.minForce;
+                var maxData = ball.m_maxForce;
+                float minF = !ReferenceEquals(minData, null) && minData.Pointer != IntPtr.Zero ? minData.Value : 0f;
+                float maxF = !ReferenceEquals(maxData, null) && maxData.Pointer != IntPtr.Zero ? maxData.Value : 10500f;
+                float span = maxF - minF;
+                if (span > 0.0001f)
+                    force *= curve.Evaluate((power - minF) / span);
+            }
+
+            force += 1f;
+
+            float dt = Time.fixedDeltaTime > 0.0001f ? Time.fixedDeltaTime : 0.005f;
+            float mass = profile.Mass > 0.0001f ? profile.Mass : 1f;
+            float speed = Mathf.Clamp(force * dt / mass, 0f, 120f);
+
+            flatAim.y = 0f;
+            Vector3 direction = flatAim.sqrMagnitude > 0.0001f ? flatAim.normalized : Vector3.forward;
+            return direction * speed;
+        }
+        catch
+        {
+            return PredictVelocity(power, flatAim);
+        }
+    }
+
     public static string Describe()
     {
         return string.Format(

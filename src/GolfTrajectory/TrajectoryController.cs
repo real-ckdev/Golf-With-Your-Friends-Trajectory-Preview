@@ -38,10 +38,18 @@ public class TrajectoryController : MonoBehaviour
     private float _nextSim;
     private float _nextRefresh;
     private bool _jobActive;
+    private bool _jobIsStability;
     private float _jobPower;
     private Vector3 _jobAim = Vector3.forward;
     private Vector3 _jobVelocity;
     private long _jobStart;
+    private bool _stabilityPending;
+    private int _stabilityProbeIndex;
+    private bool _stabilityRisky;
+    private bool _lastInHoleRisky;
+    private Vector3 _stabilityPos;
+    private float _stabilityPower;
+    private Vector3 _stabilityAim = Vector3.forward;
     private float _lastFrameSimMs;
     private float _autoBudgetMs;
     private int _restartsSincePublish;
@@ -239,7 +247,7 @@ public class TrajectoryController : MonoBehaviour
             Plugin.Log.LogInfo(
                 $"Trajectory: shot start power={_shotPower:F2} aim=({_shotAim.x:F3},{_shotAim.z:F3}) " +
                 $"drawnPower={_shotDrawnPower:F2} drawnSpeed={_shotDrawnSpeed:F2} drawnVel={_shotDrawnVelocity} drawnEnd={drawnEnd} " +
-                $"drawnDur={_drawnDuration:F2}s drawnStopped={_drawnStopped} drawnInHole={_drawnInHole} drawnPoints={_drawnPoints?.Length ?? 0}");
+                $"drawnDur={_drawnDuration:F2}s drawnStopped={_drawnStopped} drawnInHole={_drawnInHole} drawnRisky={_stabilityRisky} drawnPoints={_drawnPoints?.Length ?? 0}");
 
             if (_drawnPoints != null && _drawnPoints.Length > 1)
             {
@@ -302,7 +310,15 @@ public class TrajectoryController : MonoBehaviour
             return;
         }
 
-        if (_jobActive && _drawnValid && _restartsSincePublish < 1)
+        bool unchangedInput = Mathf.Abs(state.Power - _simPower) < 0.001f && Vector3.Angle(aim, _simAim) < 0.02f;
+
+        if (_jobActive && _jobIsStability && !unchangedInput)
+        {
+            // Never let a background stability probe delay a live aim/power change.
+            CancelJob();
+            ClearStability();
+        }
+        else if (_jobActive && !_jobIsStability && _drawnValid && _restartsSincePublish < 1)
         {
             bool powerJumped = Mathf.Abs(state.Power - _jobPower) > 250f;
             bool aimJumped = Vector3.Angle(aim, _jobAim) > 1.5f;
@@ -316,13 +332,19 @@ public class TrajectoryController : MonoBehaviour
         if (!_jobActive)
         {
             _lastFrameSimMs = 0f;
-            bool unchanged = Mathf.Abs(state.Power - _simPower) < 0.001f && Vector3.Angle(aim, _simAim) < 0.02f;
-            if (unchanged && (_simulator.MotionCount == 0 || Time.unscaledTime < _nextRefresh))
-                return;
-            if (_simPower < 0f && Time.unscaledTime < _nextRefresh)
-                return;
+            bool needPrimary = !(unchangedInput && (_simulator.MotionCount == 0 || Time.unscaledTime < _nextRefresh)) &&
+                               !(_simPower < 0f && Time.unscaledTime < _nextRefresh);
 
-            StartJob(state, aim);
+            if (needPrimary)
+            {
+                ClearStability();
+                StartJob(state, aim);
+            }
+            else if (_stabilityPending)
+            {
+                StartStabilityProbe();
+            }
+
             if (!_jobActive)
                 return;
         }
@@ -337,24 +359,43 @@ public class TrajectoryController : MonoBehaviour
             return;
         }
 
-        CompleteJob();
+        if (_jobIsStability)
+            CompleteStabilityProbe();
+        else
+            CompleteJob();
 
         bool sameInput = Mathf.Abs(state.Power - _simPower) < 0.001f && Vector3.Angle(aim, _simAim) < 0.02f;
         bool needNext = !(sameInput && (_simulator.MotionCount == 0 || Time.unscaledTime < _nextRefresh)) &&
                         !(_simPower < 0f && Time.unscaledTime < _nextRefresh);
         if (needNext)
         {
+            ClearStability();
             StartJob(state, aim);
-            double remaining = budget - spentMs;
-            if (_jobActive && remaining >= 0.5)
+        }
+        else if (_stabilityPending)
+        {
+            StartStabilityProbe();
+        }
+
+        double remaining = budget - spentMs;
+        if (_jobActive && remaining >= 0.5)
+        {
+            if (_simulator.AdvancePrediction(remaining))
             {
-                if (_simulator.AdvancePrediction(remaining))
+                if (_jobIsStability)
+                    CompleteStabilityProbe();
+                else
                     CompleteJob();
-                spentMs = SimClock.ToMs(SimClock.Now() - frameStart);
             }
+            spentMs = SimClock.ToMs(SimClock.Now() - frameStart);
         }
 
         _lastFrameSimMs = (float)spentMs;
+    }
+
+    private Vector3 PredictShotVelocity(float power, Vector3 aim)
+    {
+        return ShotModel.PredictExactVelocity(_ball, _profile, power, aim);
     }
 
     /// <summary>Blocking prediction for Verify mode. The normal aiming path is sliced.</summary>
@@ -365,7 +406,7 @@ public class TrajectoryController : MonoBehaviour
 
         ApplyProfileIfChanged();
 
-        Vector3 velocity = ShotModel.PredictVelocity(state.Power, aim);
+        Vector3 velocity = PredictShotVelocity(state.Power, aim);
         float step = TrajectoryConfig.FixedStep.Value > 0f
             ? TrajectoryConfig.FixedStep.Value
             : Time.fixedDeltaTime;
@@ -378,7 +419,7 @@ public class TrajectoryController : MonoBehaviour
         _simPower = state.Power;
         _simAim = aim;
 
-        PublishResult(state.Power, velocity, result, milliseconds);
+        PublishResult(state.Position, state.Power, aim, velocity, result, milliseconds, queueStability: false);
     }
 
     /// <summary>Starts a sliced prediction from the current aim and power.</summary>
@@ -389,7 +430,7 @@ public class TrajectoryController : MonoBehaviour
 
         ApplyProfileIfChanged();
 
-        Vector3 velocity = ShotModel.PredictVelocity(state.Power, aim);
+        Vector3 velocity = PredictShotVelocity(state.Power, aim);
         float step = TrajectoryConfig.FixedStep.Value > 0f
             ? TrajectoryConfig.FixedStep.Value
             : Time.fixedDeltaTime;
@@ -398,10 +439,12 @@ public class TrajectoryController : MonoBehaviour
             return;
 
         _jobActive = true;
+        _jobIsStability = false;
         _jobPower = state.Power;
         _jobAim = aim;
         _jobVelocity = velocity;
         _jobStart = SimClock.Now();
+        _stabilityPos = state.Position;
     }
 
     /// <summary>Publishes a finished sliced prediction and updates the refresh time.</summary>
@@ -411,6 +454,7 @@ public class TrajectoryController : MonoBehaviour
             return;
 
         _jobActive = false;
+        _jobIsStability = false;
         _restartsSincePublish = 0;
         TrajectoryResult result = _simulator.FinishPrediction();
         double milliseconds = SimClock.ToMs(SimClock.Now() - _jobStart);
@@ -419,7 +463,100 @@ public class TrajectoryController : MonoBehaviour
         _simAim = _jobAim;
         _nextRefresh = Time.unscaledTime + Mathf.Max(0, TrajectoryConfig.RefreshMs.Value) / 1000f;
 
-        PublishResult(_jobPower, _jobVelocity, result, milliseconds);
+        PublishResult(_stabilityPos, _jobPower, _jobAim, _jobVelocity, result, milliseconds, queueStability: true);
+    }
+
+    /// <summary>
+    /// Starts the next background perturbation probe (+power, -power, +yaw, -yaw)
+    /// to test whether a predicted hole-in is solid or a knife-edge rim graze.
+    /// </summary>
+    private void StartStabilityProbe()
+    {
+        if (!_stabilityPending || _stabilityProbeIndex >= 4 || _worldKey == null)
+        {
+            _stabilityPending = false;
+            return;
+        }
+
+        float pct = Mathf.Clamp(TrajectoryConfig.StabilityPowerPercent.Value, 0f, 10f) * 0.01f;
+        float deg = Mathf.Clamp(TrajectoryConfig.StabilityAimDegrees.Value, 0f, 5f);
+
+        float probePower = _stabilityPower;
+        Vector3 probeAim = _stabilityAim;
+        switch (_stabilityProbeIndex)
+        {
+            case 0:
+                if (pct <= 0f) { _stabilityProbeIndex++; StartStabilityProbe(); return; }
+                probePower = _stabilityPower * (1f + pct);
+                break;
+            case 1:
+                if (pct <= 0f) { _stabilityProbeIndex++; StartStabilityProbe(); return; }
+                probePower = Mathf.Max(1f, _stabilityPower * (1f - pct));
+                break;
+            case 2:
+                if (deg <= 0f) { _stabilityProbeIndex++; StartStabilityProbe(); return; }
+                probeAim = Quaternion.Euler(0f, deg, 0f) * _stabilityAim;
+                break;
+            case 3:
+                if (deg <= 0f) { MarkStabilitySafe(); return; }
+                probeAim = Quaternion.Euler(0f, -deg, 0f) * _stabilityAim;
+                break;
+        }
+
+        Vector3 velocity = PredictShotVelocity(probePower, probeAim);
+        float step = TrajectoryConfig.FixedStep.Value > 0f
+            ? TrajectoryConfig.FixedStep.Value
+            : Time.fixedDeltaTime;
+
+        if (!_simulator.BeginPrediction(_stabilityPos, velocity, step, TrajectoryConfig.MaxSeconds.Value))
+        {
+            _stabilityPending = false;
+            return;
+        }
+
+        _jobActive = true;
+        _jobIsStability = true;
+    }
+
+    private void CompleteStabilityProbe()
+    {
+        if (!_jobActive)
+            return;
+
+        _jobActive = false;
+        _jobIsStability = false;
+        TrajectoryResult probe = _simulator.FinishPrediction();
+
+        if (!probe.InHole)
+        {
+            _stabilityRisky = true;
+            _lastInHoleRisky = true;
+            _stabilityPending = false;
+            _line.SetColor(ParseColor(TrajectoryConfig.RiskyHoleColor.Value));
+            return;
+        }
+
+        _stabilityProbeIndex++;
+        if (_stabilityProbeIndex >= 4)
+            MarkStabilitySafe();
+    }
+
+    private void MarkStabilitySafe()
+    {
+        _stabilityPending = false;
+        _stabilityRisky = false;
+        if (_lastInHoleRisky)
+        {
+            _lastInHoleRisky = false;
+            _line.SetColor(ParseColor(TrajectoryConfig.HoleColor.Value));
+        }
+    }
+
+    private void ClearStability()
+    {
+        _stabilityPending = false;
+        _stabilityProbeIndex = 0;
+        _stabilityRisky = false;
     }
 
     private void CancelJob()
@@ -427,6 +564,7 @@ public class TrajectoryController : MonoBehaviour
         if (!_jobActive)
             return;
         _jobActive = false;
+        _jobIsStability = false;
         _simulator.CancelPrediction();
     }
 
@@ -474,7 +612,7 @@ public class TrajectoryController : MonoBehaviour
         return _autoBudgetMs;
     }
 
-    private void PublishResult(float power, Vector3 velocity, TrajectoryResult result, double milliseconds)
+    private void PublishResult(Vector3 position, float power, Vector3 aim, Vector3 velocity, TrajectoryResult result, double milliseconds, bool queueStability)
     {
         if (result.Points.Length < 2)
         {
@@ -495,7 +633,27 @@ public class TrajectoryController : MonoBehaviour
         _drawnStopped = result.Stopped;
         _drawnInHole = result.InHole;
         _lastSimMs = (float)milliseconds;
-        string colorValue = _drawnInHole ? TrajectoryConfig.HoleColor.Value : TrajectoryConfig.NoHoleColor.Value;
+        if (queueStability && _drawnInHole && TrajectoryConfig.StabilityCheck.Value)
+        {
+            _stabilityPending = true;
+            _stabilityProbeIndex = 0;
+            _stabilityRisky = _lastInHoleRisky;
+            _stabilityPos = position;
+            _stabilityPower = power;
+            _stabilityAim = aim;
+        }
+        else
+        {
+            _stabilityPending = false;
+            _stabilityProbeIndex = 0;
+            _stabilityRisky = false;
+            if (!_drawnInHole)
+                _lastInHoleRisky = false;
+        }
+
+        string colorValue = !_drawnInHole
+            ? TrajectoryConfig.NoHoleColor.Value
+            : (_stabilityRisky ? TrajectoryConfig.RiskyHoleColor.Value : TrajectoryConfig.HoleColor.Value);
         _line.Show(result.Points, ParseColor(colorValue), TrajectoryConfig.LineWidth.Value);
 
         if (TrajectoryConfig.Verbose.Value)
@@ -591,7 +749,9 @@ public class TrajectoryController : MonoBehaviour
                a.InertiaTensorRotation.z == b.InertiaTensorRotation.z && a.InertiaTensorRotation.w == b.InertiaTensorRotation.w &&
                a.DetectCollisions == b.DetectCollisions &&
                a.InitialDrag == b.InitialDrag &&
-               a.AngularDragSlow == b.AngularDragSlow;
+               a.AngularDragSlow == b.AngularDragSlow &&
+               a.SandDrag == b.SandDrag &&
+               a.GlueDrag == b.GlueDrag;
     }
 
     private static IntPtr MaterialPointer(PhysicMaterial material)
@@ -755,11 +915,15 @@ public class TrajectoryController : MonoBehaviour
         _predictedForShot = null;
         _drawnValid = false;
         _simPower = -1f;
+        _lastInHoleRisky = false;
+        ClearStability();
     }
 
     private void Hide()
     {
         CancelJob();
+        ClearStability();
+        _lastInHoleRisky = false;
         _restartsSincePublish = 0;
         _line.Hide();
 

@@ -34,6 +34,7 @@ internal sealed partial class PhysicsSceneSimulator
     private Vector3 _jobCurrentVelocity;
     private Vector3 _jobCurrentPosition;
     private float _jobStep;
+    private float _jobCurrentDrag;
     private float _jobCurrentAngDrag = float.NaN;
     private float _jobSimulated;
     private int _jobMaxSteps;
@@ -232,7 +233,10 @@ internal sealed partial class PhysicsSceneSimulator
         _ballBody.velocity = velocity;
 
         for (int z = 0; z < _effectZones.Count; z++)
+        {
             _effectZones[z].Inside = false;
+            _effectZones[z].WellOuterTime = 0f;
+        }
         ResetPortalZones();
         _jobTeleports = 0;
 
@@ -244,7 +248,9 @@ internal sealed partial class PhysicsSceneSimulator
 
         _jobCurrentVelocity = velocity;
         _jobCurrentPosition = origin;
-        _ballBody.drag = _initialDrag < 0f ? 0f : _initialDrag;
+        float baseDrag = _initialDrag < 0f ? 0f : _initialDrag;
+        _jobCurrentDrag = baseDrag;
+        _ballBody.drag = baseDrag;
 
         for (int m = 0; m < _motionObjects.Count; m++)
             _motionObjects[m].PrepareStep(step);
@@ -278,6 +284,8 @@ internal sealed partial class PhysicsSceneSimulator
 
         Vector3 currentVelocity = _jobCurrentVelocity;
         Vector3 currentPosition = _jobCurrentPosition;
+        float baseDrag = _initialDrag < 0f ? 0f : _initialDrag;
+        float currentDrag = _jobCurrentDrag;
         float currentAngDrag = _jobCurrentAngDrag;
         float simulated = _jobSimulated;
         float step = _jobStep;
@@ -356,6 +364,8 @@ internal sealed partial class PhysicsSceneSimulator
                 // Continuous effects (boosters, conveyors, gravity zones, target velocity volumes, black holes)
                 // affect the ball every physics step while it overlaps their collider.
                 bool capturedByWell = false;
+                bool inSand = false;
+                bool inGlue = false;
                 if (effectCount > 0)
                 {
                     int gravZoneHits = 0;
@@ -366,8 +376,32 @@ internal sealed partial class PhysicsSceneSimulator
                         var zone = _effectZones[z];
                         if (zone.Kind == EffectKind.InstantBooster)
                             continue;
-                        if (!zone.Shape.Overlaps(currentPosition, _ballRadius))
+
+                        if (zone.Kind == EffectKind.GravityWell)
+                        {
+                            if (ApplyGravityWell(zone, currentPosition, ref currentVelocity, step, 1f / _ballMass, out bool wellCaptured))
+                            {
+                                if (wellCaptured)
+                                    capturedByWell = true;
+                                velocityChanged = true;
+                            }
                             continue;
+                        }
+
+                        if (!OverlapsZone(zone, currentPosition, _ballRadius))
+                            continue;
+
+                        if (zone.Kind == EffectKind.SandBank)
+                        {
+                            inSand = true;
+                            continue;
+                        }
+
+                        if (zone.Kind == EffectKind.StickyGlue)
+                        {
+                            inGlue = true;
+                            continue;
+                        }
 
                         if (zone.Kind == EffectKind.GravityChangeZone)
                         {
@@ -379,8 +413,8 @@ internal sealed partial class PhysicsSceneSimulator
                             continue;
                         }
 
-                        currentVelocity = ApplyContinuousEffect(zone, currentPosition, currentVelocity, step, out bool wellCaptured);
-                        if (wellCaptured)
+                        currentVelocity = ApplyContinuousEffect(zone, currentPosition, currentVelocity, step, out bool unusedCaptured);
+                        if (unusedCaptured)
                             capturedByWell = true;
                         velocityChanged = true;
                     }
@@ -407,6 +441,13 @@ internal sealed partial class PhysicsSceneSimulator
                     speedSq = currentVelocity.x * currentVelocity.x +
                               currentVelocity.y * currentVelocity.y +
                               currentVelocity.z * currentVelocity.z;
+                }
+
+                float targetDrag = baseDrag + (inSand ? _sandDrag : 0f) + (inGlue ? _glueDrag : 0f);
+                if (targetDrag != currentDrag)
+                {
+                    _ballBody.drag = targetDrag;
+                    currentDrag = targetDrag;
                 }
 
                 // Angular drag is 1.0 above 1 m/s, then rises as the ball slows:
@@ -613,6 +654,7 @@ internal sealed partial class PhysicsSceneSimulator
         _jobIndex = i;
         _jobCurrentVelocity = currentVelocity;
         _jobCurrentPosition = currentPosition;
+        _jobCurrentDrag = currentDrag;
         _jobCurrentAngDrag = currentAngDrag;
         _jobSimulated = simulated;
         _jobStillFrames = stillFrames;

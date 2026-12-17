@@ -36,6 +36,15 @@ internal sealed class TrajectoryLine
         _visible = true;
     }
 
+    public void SetColor(Color color)
+    {
+        if (!_visible || ReferenceEquals(_line, null) || _line.Pointer == IntPtr.Zero)
+            return;
+
+        _line.startColor = color;
+        _line.endColor = new Color(color.r, color.g, color.b, 0.35f);
+    }
+
     public void Hide()
     {
         if (!_visible)
